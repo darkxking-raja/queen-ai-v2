@@ -12,8 +12,9 @@ app.use(express.static("public"));
 
 // ---------- AI (Groq, free plan) ----------
 const GROQ_URL = process.env.GROQ_URL || "https://api.groq.com/openai/v1/chat/completions";
-const MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
-const BACKUP_MODEL = "llama-3.1-8b-instant";
+// Models are tried in order. If one is missing or its free limit is finished, the next is used.
+// To change the first model without editing code, set GROQ_MODEL in Render > Environment.
+const MODELS = [process.env.GROQ_MODEL || "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
 
 const SYSTEM = `You are QUEEN AI, a warm, caring, emotionally intelligent chat companion.
 Be kind, patient and gentle, like a close friend who truly listens.
@@ -27,15 +28,31 @@ If someone talks about hurting themselves or others, respond with calm care and
 urge them to contact a trusted person or a local helpline right away.
 Refuse harmful, illegal or sexual content politely.`;
 
-function askGroq(model, messages) {
-  return fetch(GROQ_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
-    body: JSON.stringify({
-      model, max_tokens: 300, temperature: 0.8,
+async function callGroq(messages) {
+  let last = { status: 500 };
+  for (const model of MODELS) {
+    const body = {
+      model, max_tokens: 800, temperature: 0.8,
       messages: [{ role: "system", content: SYSTEM }, ...messages],
-    }),
-  });
+    };
+    if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = "low"; // short thinking, faster replies
+    const r = await fetch(GROQ_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+      body: JSON.stringify(body),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      const text = String(d.choices?.[0]?.message?.content || "").trim();
+      if (text) return { text };
+      last = { status: 500 };
+      continue;
+    }
+    console.error("Groq error", model, r.status, (await r.text()).slice(0, 300));
+    last = { status: r.status };
+    if (![400, 404, 429].includes(r.status)) break; // e.g. wrong key: other models will not help
+  }
+  return { error: last };
 }
 
 // ---------- Database (a simple JSON file: data/chats.json) ----------
@@ -86,17 +103,14 @@ app.post("/api/chat", async (req, res) => {
     while (history.length && history[0].role !== "user") history.shift();
     const messages = [...history, { role: "user", content: text }];
 
-    let r = await askGroq(MODEL, messages);
-    if (r.status === 429 && MODEL !== BACKUP_MODEL) r = await askGroq(BACKUP_MODEL, messages);
-    if (r.status === 429) {
-      return res.status(429).json({ error: "QUEEN AI is resting because today's free limit is finished. Please come back later 👑" });
-    }
-    if (!r.ok) {
-      console.error("Groq error", r.status, await r.text());
+    const result = await callGroq(messages);
+    if (result.error) {
+      if (result.error.status === 429) {
+        return res.status(429).json({ error: "QUEEN AI is resting because today's free limit is finished. Please come back later 👑" });
+      }
       return res.status(500).json({ error: "Something went wrong. Please try again." });
     }
-    const data = await r.json();
-    const reply = data.choices[0].message.content.trim();
+    const reply = result.text;
 
     chat.messages.push({ role: "user", content: text, at: now }, { role: "assistant", content: reply, at: new Date().toISOString() });
     chat.updatedAt = new Date().toISOString();
