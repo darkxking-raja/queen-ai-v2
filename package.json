@@ -1,0 +1,13 @@
+{
+  "name": "queen-ai",
+  "version": "2.0.0",
+  "description": "QUEEN AI - caring AI chat website with saved chats and a private owner page",
+  "type": "module",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}
