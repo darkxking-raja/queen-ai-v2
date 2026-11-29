@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QUEEN AI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E👑%3C/text%3E%3C/svg%3E">
+<style>
+:root{--bg:#120a24;--surface:#1e1236;--ai:#2a1a4a;--text:#f3ecff;--muted:#b9a9d9;--gold:#d4af37;--onGold:#1a1030;--line:#3a2860;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#f7f2ff;--surface:#fff;--ai:#ece3ff;--text:#24113f;--muted:#5e4a85;--line:#d9ccf2;color-scheme:light}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center}
+.app{width:100%;max-width:720px;height:100%;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:12px 14px;background:var(--surface);border-bottom:1px solid var(--line)}
+.crown{font-size:26px}
+.brand{flex:1;min-width:0}
+h1{font-size:17px;margin:0;letter-spacing:.12em;color:var(--gold)}
+.status{font-size:12px;color:var(--muted)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#4ade80;margin-right:6px}
+.hb{cursor:pointer;border:1px solid var(--gold);background:transparent;color:var(--text);border-radius:999px;padding:7px 12px;font:inherit;font-size:13px;white-space:nowrap}
+.hb.fill{background:var(--gold);color:var(--onGold);font-weight:600}
+#msgs,#hist{flex:1;overflow-y:auto;padding:16px;flex-direction:column;gap:10px}
+#msgs{display:flex}#hist{display:none}
+.m{max-width:85%;padding:10px 14px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai{background:var(--ai);border-bottom-left-radius:4px;align-self:flex-start}
+.me{background:var(--gold);color:var(--onGold);border-bottom-right-radius:4px;align-self:flex-end}
+.typing span{display:inline-block;width:7px;height:7px;margin:0 2px;border-radius:50%;background:var(--muted);animation:b 1.2s infinite}
+.typing span:nth-child(2){animation-delay:.2s}.typing span:nth-child(3){animation-delay:.4s}
+@keyframes b{0%,80%,100%{opacity:.3}40%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.typing span{animation:none}}
+.item{cursor:pointer;text-align:left;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:14px;padding:10px 14px;font:inherit}
+.item small{display:block;color:var(--muted)}
+.empty{color:var(--muted);text-align:center;margin-top:24px}
+#chips{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 8px}
+.chip{cursor:pointer;border:1px solid var(--gold);background:transparent;color:var(--text);border-radius:999px;padding:8px 14px;font:inherit;font-size:14px}
+.chip:hover{background:var(--ai)}
+.note{font-size:12px;color:var(--muted);text-align:center;padding:0 16px 6px}
+.bar{display:flex;gap:8px;padding:10px 16px 14px;background:var(--surface);border-top:1px solid var(--line)}
+#in{flex:1;min-width:0;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:999px;padding:12px 16px;font:inherit}
+#go{cursor:pointer;border:0;border-radius:999px;background:var(--gold);color:var(--onGold);font:inherit;font-weight:600;padding:0 20px}
+#go:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="crown" aria-hidden="true">👑</div>
+  <div class="brand"><h1>QUEEN AI</h1><div class="status"><span class="dot"></span>Online, here to listen</div></div>
+  <button class="hb" id="histBtn">History</button>
+  <button class="hb fill" id="newBtn">+ New chat</button>
+</header>
+<div id="msgs" aria-live="polite"></div>
+<div id="hist"></div>
+<div id="chips"></div>
+<div class="note">Your chats are saved, and the site owner can view them.</div>
+<div class="bar"><input id="in" type="text" placeholder="Type your message…" aria-label="Message" autocomplete="off"><button id="go">Send</button></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const msgs=$("msgs"),hist=$("hist"),inp=$("in"),go=$("go"),chips=$("chips");
+let vid=null,chatId=null,busy=false;
+try{vid=localStorage.getItem("qa_vid")}catch(e){}
+if(!vid){vid=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");try{localStorage.setItem("qa_vid",vid)}catch(e){}}
+
+function bubble(cls,text){const d=document.createElement("div");d.className="m "+cls;d.textContent=text||"";msgs.appendChild(d);msgs.scrollTop=msgs.scrollHeight;return d}
+function greet(){bubble("ai","Hello, dear. I’m QUEEN AI 👑 I’m here to listen. How are you feeling today?")}
+function showChat(){hist.style.display="none";msgs.style.display="flex";chips.style.display=msgs.children.length>1?"none":"flex"}
+function newChat(){chatId=null;msgs.textContent="";greet();showChat();inp.focus()}
+
+["I feel sad today","Just want to talk","Cheer me up"].forEach(t=>{const b=document.createElement("button");b.className="chip";b.textContent=t;b.onclick=()=>send(t);chips.appendChild(b)});
+
+async function send(text){
+  text=(text||"").trim();if(!text||busy)return;
+  showChat();busy=true;go.disabled=true;inp.value="";chips.style.display="none";
+  bubble("me",text);
+  const out=bubble("ai","");out.innerHTML='<span class="typing"><span></span><span></span><span></span></span>';
+  try{
+    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({visitorId:vid,chatId,message:text})});
+    const data=await r.json();
+    if(!r.ok)throw new Error(data.error||"error");
+    chatId=data.chatId;out.textContent=data.text;
+  }catch(e){
+    out.textContent=e.message&&e.message!=="error"?e.message:"Sorry, something went wrong. Please try again.";
+  }
+  busy=false;go.disabled=false;inp.focus();msgs.scrollTop=msgs.scrollHeight;
+}
+
+async function openHistory(){
+  if(hist.style.display==="flex"){showChat();return}
+  msgs.style.display="none";chips.style.display="none";hist.style.display="flex";hist.textContent="Loading…";
+  try{
+    const r=await fetch("/api/chats?visitorId="+encodeURIComponent(vid));
+    const d=await r.json();
+    hist.textContent="";
+    if(!d.chats||!d.chats.length){const e=document.createElement("div");e.className="empty";e.textContent="No saved chats yet.";hist.appendChild(e);return}
+    d.chats.forEach(c=>{
+      const b=document.createElement("button");b.className="item";b.textContent=c.title||"Chat";
+      const s=document.createElement("small");s.textContent=new Date(c.updatedAt).toLocaleString();b.appendChild(s);
+      b.onclick=()=>loadChat(c.id);hist.appendChild(b);
+    });
+  }catch(e){hist.textContent="Could not load your chats."}
+}
+async function loadChat(id){
+  try{
+    const r=await fetch("/api/chats/"+encodeURIComponent(id)+"?visitorId="+encodeURIComponent(vid));
+    const d=await r.json();if(!r.ok)throw 0;
+    msgs.textContent="";d.messages.forEach(m=>bubble(m.role==="user"?"me":"ai",m.content));
+    chatId=id;showChat();
+  }catch(e){hist.textContent="Could not open that chat."}
+}
+
+$("newBtn").onclick=newChat;$("histBtn").onclick=openHistory;
+go.onclick=()=>send(inp.value);
+inp.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();send(inp.value)}});
+greet();showChat();
+</script>
+</body>
+</html>
