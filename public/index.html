@@ -60,7 +60,7 @@ audio{display:block;width:100%;max-width:300px;margin-bottom:6px}
 <div id="msgs" aria-live="polite"></div>
 <div id="hist"></div>
 <div id="chips"></div>
-<div class="note">IT'S SPECIALLY MADE FOR YOU DON'T SHARE WITH ANYONE.</div>
+<div class="note" id="note">Your chats are saved. The site owner can view them and may send you messages here.</div>
 <div class="bar"><input id="in" type="text" placeholder="Type your message…" aria-label="Message" autocomplete="off"><button id="go">Send</button></div>
 </div>
 <script>
@@ -167,6 +167,7 @@ setInterval(async()=>{
 $("newBtn").onclick=newChat;$("histBtn").onclick=openHistory;
 go.onclick=()=>send(inp.value);
 inp.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();send(inp.value)}});
+fetch("/api/config").then(r=>r.json()).then(c=>{if(c.retentionDays)$("note").textContent+=" Chats are deleted automatically after "+c.retentionDays+" days without new messages."}).catch(()=>{});
 greet();showChat();
 </script>
 </body>

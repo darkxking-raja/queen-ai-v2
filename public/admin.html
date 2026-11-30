@@ -46,6 +46,7 @@ audio{display:block;width:100%;max-width:300px;margin-bottom:6px}
   <div id="panel" style="display:none">
     <div class="row"><input id="q" type="text" placeholder="Search chats…" aria-label="Search chats"><button class="ghost" id="refresh">Refresh</button><button class="ghost" id="logout">Lock</button></div>
     <div class="muted" id="count"></div>
+    <div class="muted" id="ret"></div>
     <div id="list"></div>
   </div>
 </div>
@@ -63,6 +64,7 @@ async function load(){
     const d=await r.json();
     if(!r.ok){lock();$("err").textContent=d.error||"Could not open.";return}
     all=d.chats;$("login").style.display="none";$("panel").style.display="block";render();
+    fetch("/api/config").then(x=>x.json()).then(c=>{$("ret").textContent=c.retentionDays?"Chats are deleted automatically after "+c.retentionDays+" days without new messages.":"Auto-delete is off."}).catch(()=>{});
   }catch(e){$("err").textContent="Could not reach the server."}
 }
 function lock(){pw="";try{sessionStorage.removeItem("qa_admin")}catch(e){}$("panel").style.display="none";$("login").style.display="block";$("list").textContent=""}
