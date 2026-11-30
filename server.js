@@ -1,14 +1,46 @@
 import "dotenv/config";
 import express from "express";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import { fileStore } from "./store-file.js";
+import { supabaseStore } from "./store-supabase.js";
 
 const app = express();
 app.set("trust proxy", 1);
 app.use(express.json({ limit: "20kb" }));
 app.use("/api", (req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
 app.use(express.static("public"));
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- Database ----------
+// With SUPABASE_URL + SUPABASE_SECRET_KEY the chats live in Supabase (they survive restarts).
+// Without them, a local file is used (fine on your computer, erased on Render's free plan).
+const store =
+  process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY
+    ? supabaseStore(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY)
+    : fileStore(process.env.DATA_DIR || "data");
+console.log("Database:", store.kind);
+if (process.env.RENDER && store.kind !== "Supabase") {
+  console.warn("WARNING: using a local file on Render. Chats will be erased on restart. Add SUPABASE_URL and SUPABASE_SECRET_KEY.");
+}
+
+// ---------- Auto-delete old chats ----------
+// A chat is deleted (with its files) when it has had no new message for this many days. 0 = never delete.
+let RETENTION_DAYS = Number(process.env.RETENTION_DAYS ?? 30);
+if (!Number.isFinite(RETENTION_DAYS) || RETENTION_DAYS < 0) RETENTION_DAYS = 30;
+async function runCleanup() {
+  if (!RETENTION_DAYS) return;
+  try {
+    const n = await store.cleanup(RETENTION_DAYS);
+    if (n) console.log(`Auto-delete: removed ${n} chat(s) older than ${RETENTION_DAYS} days`);
+  } catch (e) {
+    console.error("Auto-delete failed:", e.message);
+  }
+}
+setTimeout(runCleanup, 5000);
+setInterval(runCleanup, 3600000);
+
+app.get("/api/config", (req, res) => res.json({ retentionDays: RETENTION_DAYS }));
 
 // ---------- AI (Groq) ----------
 const GROQ_URL = process.env.GROQ_URL || "https://api.groq.com/openai/v1/chat/completions";
@@ -68,24 +100,9 @@ async function callGroq(messages) {
   return { error: last };
 }
 
-// ---------- Database (a JSON file + an uploads folder for the owner's files) ----------
-const DATA_DIR = process.env.DATA_DIR || "data";
-const UPLOADS = path.resolve(DATA_DIR, "uploads");
-const FILE = path.join(DATA_DIR, "chats.json");
-fs.mkdirSync(UPLOADS, { recursive: true });
-let db = { chats: {} };
-try {
-  db = JSON.parse(fs.readFileSync(FILE, "utf8"));
-  if (!db.chats) db = { chats: {} };
-} catch {}
-function save() {
-  const tmp = FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, FILE);
-}
+// ---------- Helpers ----------
 const validVisitor = (v) => typeof v === "string" && /^[a-zA-Z0-9-]{16,64}$/.test(v);
-
-// ---------- Files the owner sends ----------
+const validId = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const MEDIA_NAME = /^[a-f0-9-]{36}\.[a-z0-9]{1,8}$/;
 const INLINE = new Set([
   "image/jpeg", "image/png", "image/webp", "image/gif",
@@ -99,25 +116,17 @@ function kindOf(mime) {
   if (mime.startsWith("audio/")) return "audio";
   return "file";
 }
-function findMedia(name, visitorId) {
-  for (const c of Object.values(db.chats)) {
-    if (visitorId && c.visitorId !== visitorId) continue;
-    const m = c.messages.find((x) => x.media && x.media.file === name);
-    if (m) return m.media;
-  }
-  return null;
-}
-function sendMedia(req, res, media) {
+async function sendMedia(req, res, media) {
   const inline = INLINE.has(media.mime);
   res.set({ "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox" });
   res.set("Content-Type", inline ? media.mime : "application/octet-stream");
   if (!inline || req.query.dl === "1") {
     res.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(media.name)}`);
   }
-  res.sendFile(path.join(UPLOADS, media.file));
+  await store.sendFile(req, res, media);
 }
 
-// ---------- Visitor rate limit (protects free credits) ----------
+// Visitor rate limit (protects free AI credits)
 const LIMIT_PER_HOUR = 40;
 const hits = new Map();
 function allowed(ip) {
@@ -130,7 +139,7 @@ function allowed(ip) {
 }
 
 // ---------- Chat ----------
-app.post("/api/chat", async (req, res) => {
+app.post("/api/chat", wrap(async (req, res) => {
   const { visitorId, chatId, message } = req.body || {};
   if (!validVisitor(visitorId)) return res.status(400).json({ error: "Bad request." });
   const text = typeof message === "string" ? message.trim().slice(0, 1500) : "";
@@ -138,68 +147,52 @@ app.post("/api/chat", async (req, res) => {
   if (!allowed(req.ip)) {
     return res.status(429).json({ error: "Too many messages. Please rest a little and try again later." });
   }
-  let chat = chatId ? db.chats[chatId] : null;
-  if (chatId && (!chat || chat.visitorId !== visitorId)) return res.status(404).json({ error: "Chat not found." });
-  const now = new Date().toISOString();
-  if (!chat) chat = { id: crypto.randomUUID(), visitorId, title: text.slice(0, 40), createdAt: now, updatedAt: now, messages: [] };
-
-  try {
+  let history = [];
+  if (chatId) {
+    const chat = validId(chatId) ? await store.getChat(chatId) : null;
+    if (!chat || chat.visitorId !== visitorId) return res.status(404).json({ error: "Chat not found. Please start a new chat." });
     // The AI only sees the visitor's messages and its own replies, not the owner's messages.
-    const history = chat.messages
-      .filter((m) => m.role === "user" || m.role === "assistant")
-      .slice(-16)
-      .map((m) => ({ role: m.role, content: m.content }));
+    history = await store.history(chatId, 16);
     while (history.length && history[0].role !== "user") history.shift();
-
-    const result = await callGroq([...history, { role: "user", content: text }]);
-    if (result.error) {
-      if (result.error.status === 429) {
-        return res.status(429).json({ error: "QUEEN AI is resting because the free limit is finished for now. Please come back later 👑" });
-      }
-      return res.status(500).json({ error: "Something went wrong. Please try again." });
-    }
-    chat.messages.push({ role: "user", content: text, at: now }, { role: "assistant", content: result.text, at: new Date().toISOString() });
-    chat.updatedAt = new Date().toISOString();
-    db.chats[chat.id] = chat;
-    save();
-    res.json({ chatId: chat.id, text: result.text, count: chat.messages.length });
-  } catch (err) {
-    console.error(err.message);
-    res.status(500).json({ error: "Something went wrong. Please try again." });
   }
-});
+  const result = await callGroq([...history, { role: "user", content: text }]);
+  if (result.error) {
+    if (result.error.status === 429) {
+      return res.status(429).json({ error: "QUEEN AI is resting because the free limit is finished for now. Please come back later 👑" });
+    }
+    return res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
+  const saved = await store.addExchange(chatId || null, visitorId, text, result.text);
+  res.json({ chatId: saved.chatId, text: result.text, count: saved.total });
+}));
 
 // A visitor sees ONLY their own chats (matched by their private visitor id).
-app.get("/api/chats", (req, res) => {
-  const v = req.query.visitorId;
-  if (!validVisitor(v)) return res.status(400).json({ error: "Bad request." });
-  const list = Object.values(db.chats)
-    .filter((c) => c.visitorId === v)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt }));
-  res.json({ chats: list });
-});
+app.get("/api/chats", wrap(async (req, res) => {
+  if (!validVisitor(req.query.visitorId)) return res.status(400).json({ error: "Bad request." });
+  res.json({ chats: await store.listChats(req.query.visitorId) });
+}));
 
 // ?after=N returns only messages after the first N (used to pick up new owner messages).
-app.get("/api/chats/:id", (req, res) => {
-  const c = db.chats[req.params.id];
-  if (!c || c.visitorId !== req.query.visitorId) return res.status(404).json({ error: "Chat not found." });
+app.get("/api/chats/:id", wrap(async (req, res) => {
+  const chat = validId(req.params.id) ? await store.getChat(req.params.id) : null;
+  if (!chat || chat.visitorId !== req.query.visitorId) return res.status(404).json({ error: "Chat not found." });
   const after = Math.max(0, parseInt(req.query.after, 10) || 0);
+  const { total, messages } = await store.messagesAfter(chat.id, after);
   res.json({
-    id: c.id, title: c.title, total: c.messages.length,
-    messages: c.messages.slice(after).map((m) => ({
+    id: chat.id, title: chat.title, total,
+    messages: messages.map((m) => ({
       role: m.role, content: m.content,
       media: m.media ? { file: m.media.file, name: m.media.name, kind: m.media.kind } : undefined,
     })),
   });
-});
+}));
 
-app.get("/api/media/:name", (req, res) => {
+app.get("/api/media/:name", wrap(async (req, res) => {
   const n = req.params.name;
-  const media = MEDIA_NAME.test(n) && validVisitor(req.query.visitorId) ? findMedia(n, req.query.visitorId) : null;
+  const media = MEDIA_NAME.test(n) && validVisitor(req.query.visitorId) ? await store.findMedia(n, req.query.visitorId) : null;
   if (!media) return res.status(404).end();
-  sendMedia(req, res, media);
-});
+  await sendMedia(req, res, media);
+}));
 
 // ---------- Private owner page: /admin (password protected) ----------
 const failed = new Map();
@@ -224,36 +217,36 @@ app.get("/admin", (req, res) => {
   res.sendFile(path.resolve("public/admin.html"));
 });
 
-app.get("/api/admin/chats", adminOnly, (req, res) => {
-  const list = Object.values(db.chats)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .map((c) => ({ id: c.id, visitor: c.visitorId.slice(0, 8), title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messages: c.messages }));
-  res.json({ chats: list });
-});
+app.get("/api/admin/chats", adminOnly, wrap(async (req, res) => {
+  const chats = await store.adminChats();
+  res.json({
+    chats: chats.map((c) => ({
+      id: c.id, visitor: c.visitorId.slice(0, 8), title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messages: c.messages,
+    })),
+  });
+}));
 
-app.get("/api/admin/media/:name", adminOnly, (req, res) => {
+app.get("/api/admin/media/:name", adminOnly, wrap(async (req, res) => {
   const n = req.params.name;
-  const media = MEDIA_NAME.test(n) ? findMedia(n) : null;
+  const media = MEDIA_NAME.test(n) ? await store.findMedia(n) : null;
   if (!media) return res.status(404).end();
-  sendMedia(req, res, media);
-});
+  await sendMedia(req, res, media);
+}));
 
 // Owner sends a text message into a user's chat. It is shown there as "From the site owner".
-app.post("/api/admin/chats/:id/send", adminOnly, (req, res) => {
-  const c = db.chats[req.params.id];
-  if (!c) return res.status(404).json({ error: "Chat not found." });
+app.post("/api/admin/chats/:id/send", adminOnly, wrap(async (req, res) => {
+  const chat = validId(req.params.id) ? await store.getChat(req.params.id) : null;
+  if (!chat) return res.status(404).json({ error: "Chat not found." });
   const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 2000) : "";
   if (!text) return res.status(400).json({ error: "Write a message first." });
-  c.messages.push({ role: "owner", content: text, at: new Date().toISOString() });
-  c.updatedAt = new Date().toISOString();
-  save();
+  await store.addOwner(chat.id, { content: text });
   res.json({ ok: true });
-});
+}));
 
 // Owner sends a photo, video, audio or any file (max 30 MB) into a user's chat.
-app.post("/api/admin/chats/:id/file", adminOnly, express.raw({ type: () => true, limit: "30mb" }), (req, res) => {
-  const c = db.chats[req.params.id];
-  if (!c) return res.status(404).json({ error: "Chat not found." });
+app.post("/api/admin/chats/:id/file", adminOnly, express.raw({ type: () => true, limit: "30mb" }), wrap(async (req, res) => {
+  const chat = validId(req.params.id) ? await store.getChat(req.params.id) : null;
+  if (!chat) return res.status(404).json({ error: "Chat not found." });
   const buf = req.body;
   if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ error: "No file received." });
   const dec = (v, n) => { try { return decodeURIComponent(String(v || "")).slice(0, n); } catch { return ""; } };
@@ -263,20 +256,16 @@ app.post("/api/admin/chats/:id/file", adminOnly, express.raw({ type: () => true,
   if (!INLINE.has(mime)) mime = "application/octet-stream";
   const ext = (/\.([a-zA-Z0-9]{1,8})$/.exec(name)?.[1] || "bin").toLowerCase();
   const file = crypto.randomUUID() + "." + ext;
-  fs.writeFileSync(path.join(UPLOADS, file), buf);
-  c.messages.push({
-    role: "owner", content: caption, at: new Date().toISOString(),
-    media: { file, name, mime, kind: kindOf(mime), size: buf.length },
-  });
-  c.updatedAt = new Date().toISOString();
-  save();
+  await store.saveFile(file, buf);
+  await store.addOwner(chat.id, { content: caption, media: { file, name, mime, kind: kindOf(mime), size: buf.length } });
   res.json({ ok: true });
-});
+}));
 
 app.use((err, req, res, next) => {
   if (err.type === "entity.too.large") return res.status(413).json({ error: "File is too big (max 30 MB)." });
   console.error(err.message);
-  res.status(500).json({ error: "Something went wrong." });
+  if (res.headersSent) return res.end();
+  res.status(500).json({ error: "Something went wrong. Please try again." });
 });
 
 const port = process.env.PORT || 3000;
