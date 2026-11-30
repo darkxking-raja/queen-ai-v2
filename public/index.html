@@ -26,6 +26,11 @@ h1{font-size:17px;margin:0;letter-spacing:.12em;color:var(--gold)}
 .m{max-width:85%;padding:10px 14px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ai{background:var(--ai);border-bottom-left-radius:4px;align-self:flex-start}
 .me{background:var(--gold);color:var(--onGold);border-bottom-right-radius:4px;align-self:flex-end}
+.own{border:1px solid var(--gold);border-bottom-left-radius:4px;align-self:flex-start}
+.ownLabel{font-size:12px;color:var(--gold);margin-bottom:4px}
+.pic{display:block;width:100%;max-width:320px;max-height:320px;object-fit:contain;border-radius:12px;margin-bottom:6px;background:#0003}
+audio{display:block;width:100%;max-width:300px;margin-bottom:6px}
+.m a{color:var(--gold)}
 .typing span{display:inline-block;width:7px;height:7px;margin:0 2px;border-radius:50%;background:var(--muted);animation:b 1.2s infinite}
 .typing span:nth-child(2){animation-delay:.2s}.typing span:nth-child(3){animation-delay:.4s}
 @keyframes b{0%,80%,100%{opacity:.3}40%{opacity:1}}
@@ -55,44 +60,80 @@ h1{font-size:17px;margin:0;letter-spacing:.12em;color:var(--gold)}
 <div id="msgs" aria-live="polite"></div>
 <div id="hist"></div>
 <div id="chips"></div>
-<div class="note">IT'S SPECIALLY MADE FOR YOU.</div>
+<div class="note">Your chats are saved. The site owner can view them and may send you messages here.</div>
 <div class="bar"><input id="in" type="text" placeholder="Type your message…" aria-label="Message" autocomplete="off"><button id="go">Send</button></div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 const msgs=$("msgs"),hist=$("hist"),inp=$("in"),go=$("go"),chips=$("chips");
-let vid=null,chatId=null,busy=false;
+const DOTS='<span class="typing"><span></span><span></span><span></span></span>';
+let vid=null,chatId=null,busy=false,rendered=0;
 try{vid=localStorage.getItem("qa_vid")}catch(e){}
 if(!vid){vid=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");try{localStorage.setItem("qa_vid",vid)}catch(e){}}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const scroll=()=>{msgs.scrollTop=msgs.scrollHeight};
+const q=s=>encodeURIComponent(s);
+const mediaUrl=f=>"/api/media/"+q(f)+"?visitorId="+q(vid);
 
-function bubble(cls,text){const d=document.createElement("div");d.className="m "+cls;d.textContent=text||"";msgs.appendChild(d);msgs.scrollTop=msgs.scrollHeight;return d}
+function bubble(cls,text){const d=document.createElement("div");d.className="m "+cls;d.textContent=text||"";msgs.appendChild(d);scroll();return d}
+function ownerBubble(m){
+  const d=document.createElement("div");d.className="m own";
+  const l=document.createElement("div");l.className="ownLabel";l.textContent="From the site owner";d.appendChild(l);
+  const md=m.media;
+  if(md){
+    const u=mediaUrl(md.file);let el;
+    if(md.kind==="image"){el=document.createElement("img");el.alt=md.name;el.onload=scroll}
+    else if(md.kind==="video"){el=document.createElement("video");el.controls=true;el.preload="metadata";el.playsInline=true}
+    else if(md.kind==="audio"){el=document.createElement("audio");el.controls=true;el.preload="metadata"}
+    if(el){if(md.kind!=="audio")el.className="pic";el.src=u;d.appendChild(el)}
+    else{const a=document.createElement("a");a.href=u;a.download=md.name;a.textContent="📎 "+md.name;d.appendChild(a)}
+  }
+  if(m.content){const t=document.createElement("div");t.textContent=m.content;d.appendChild(t)}
+  msgs.appendChild(d);scroll();
+}
+function showMsg(m){
+  if(m.role==="user")bubble("me",m.content);
+  else if(m.role==="owner")ownerBubble(m);
+  else splitParts(m.content).forEach(p=>bubble("ai",p));
+}
+function splitParts(t){const p=t.split(/\n{2,}/).map(x=>x.trim()).filter(Boolean);return p.length>1&&p.length<=4&&t.length<=700?p:[t]}
+async function reply(out,text){
+  const parts=splitParts(text);out.textContent=parts[0];scroll();
+  for(let i=1;i<parts.length;i++){
+    const b=bubble("ai","");b.innerHTML=DOTS;
+    await sleep(Math.min(1500,500+parts[i].length*20));
+    b.textContent=parts[i];scroll();
+  }
+}
 function greet(){bubble("ai","Hello, dear. I’m QUEEN AI 👑 I’m here to listen. How are you feeling today?")}
 function showChat(){hist.style.display="none";msgs.style.display="flex";chips.style.display=msgs.children.length>1?"none":"flex"}
-function newChat(){chatId=null;msgs.textContent="";greet();showChat();inp.focus()}
+function newChat(){chatId=null;rendered=0;msgs.textContent="";greet();showChat();inp.focus()}
 
 ["I feel sad today","Just want to talk","Cheer me up"].forEach(t=>{const b=document.createElement("button");b.className="chip";b.textContent=t;b.onclick=()=>send(t);chips.appendChild(b)});
 
 async function send(text){
-  text=(text||"").trim();if(!text||busy)return;
+  text=(text||"").trim();
+  if(!text||busy)return;
   showChat();busy=true;go.disabled=true;inp.value="";chips.style.display="none";
   bubble("me",text);
-  const out=bubble("ai","");out.innerHTML='<span class="typing"><span></span><span></span><span></span></span>';
+  const out=bubble("ai","");out.innerHTML=DOTS;
   try{
     const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({visitorId:vid,chatId,message:text})});
     const data=await r.json();
     if(!r.ok)throw new Error(data.error||"error");
-    chatId=data.chatId;out.textContent=data.text;
+    chatId=data.chatId;await reply(out,data.text);
+    if(data.count===rendered+2)rendered=data.count;else await loadChat(chatId); // owner sent something meanwhile
   }catch(e){
-    out.textContent=e.message&&e.message!=="error"?e.message:"Sorry, something went wrong. Please try again.";
+    out.textContent=e.message&&e.message!=="error"&&e.message!=="Failed to fetch"?e.message:"Sorry, something went wrong. Please try again.";
   }
-  busy=false;go.disabled=false;inp.focus();msgs.scrollTop=msgs.scrollHeight;
+  busy=false;go.disabled=false;inp.focus();scroll();
 }
 
 async function openHistory(){
   if(hist.style.display==="flex"){showChat();return}
   msgs.style.display="none";chips.style.display="none";hist.style.display="flex";hist.textContent="Loading…";
   try{
-    const r=await fetch("/api/chats?visitorId="+encodeURIComponent(vid));
+    const r=await fetch("/api/chats?visitorId="+q(vid));
     const d=await r.json();
     hist.textContent="";
     if(!d.chats||!d.chats.length){const e=document.createElement("div");e.className="empty";e.textContent="No saved chats yet.";hist.appendChild(e);return}
@@ -105,12 +146,23 @@ async function openHistory(){
 }
 async function loadChat(id){
   try{
-    const r=await fetch("/api/chats/"+encodeURIComponent(id)+"?visitorId="+encodeURIComponent(vid));
+    const r=await fetch("/api/chats/"+q(id)+"?visitorId="+q(vid));
     const d=await r.json();if(!r.ok)throw 0;
-    msgs.textContent="";d.messages.forEach(m=>bubble(m.role==="user"?"me":"ai",m.content));
-    chatId=id;showChat();
-  }catch(e){hist.textContent="Could not open that chat."}
+    msgs.textContent="";d.messages.forEach(showMsg);
+    chatId=id;rendered=d.total;showChat();scroll();
+  }catch(e){hist.style.display="flex";msgs.style.display="none";hist.textContent="Could not open that chat."}
 }
+
+// Pick up messages the owner sends into this chat.
+setInterval(async()=>{
+  if(!chatId||busy||document.hidden||hist.style.display==="flex")return;
+  try{
+    const r=await fetch("/api/chats/"+q(chatId)+"?visitorId="+q(vid)+"&after="+rendered);
+    if(!r.ok||busy)return;
+    const d=await r.json();
+    if(d.messages.length&&!busy){d.messages.forEach(showMsg);rendered=d.total}
+  }catch(e){}
+},8000);
 
 $("newBtn").onclick=newChat;$("histBtn").onclick=openHistory;
 go.onclick=()=>send(inp.value);

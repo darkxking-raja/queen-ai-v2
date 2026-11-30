@@ -14,16 +14,23 @@ body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-ap
 .wrap{max-width:820px;margin:0 auto;padding:16px}
 h1{font-size:20px;color:var(--gold);letter-spacing:.1em;margin:0 0 4px}
 .muted{color:var(--muted);font-size:14px}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
-input{flex:1;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:999px;padding:10px 16px;font:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+input[type=text],input[type=password]{flex:1;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:999px;padding:10px 16px;font:inherit}
 button{cursor:pointer;border:1px solid var(--gold);background:var(--gold);color:var(--onGold);border-radius:999px;padding:10px 18px;font:inherit;font-weight:600}
 button.ghost{background:transparent;color:var(--text)}
+button:disabled{opacity:.5;cursor:default}
 details{background:var(--surface);border:1px solid var(--line);border-radius:14px;margin:8px 0;padding:10px 14px}
 summary{cursor:pointer}
 summary small{color:var(--muted);display:block}
 .m{max-width:90%;padding:8px 12px;border-radius:14px;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .ai{background:var(--ai)}
 .me{background:var(--gold);color:var(--onGold);margin-left:auto}
+.own{border:1px solid var(--gold);margin-left:auto}
+.lbl{font-size:12px;color:var(--gold);margin-bottom:4px}
+.pic{display:block;width:100%;max-width:300px;max-height:300px;object-fit:contain;border-radius:10px;margin-bottom:6px}
+audio{display:block;width:100%;max-width:300px;margin-bottom:6px}
+.m a{color:var(--gold);cursor:pointer;text-decoration:underline}
+.composer{border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
 .err{color:#f87171;min-height:1.4em}
 :focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 </style>
@@ -44,8 +51,11 @@ summary small{color:var(--muted);display:block}
 </div>
 <script>
 const $=id=>document.getElementById(id);
+const MAX=30*1024*1024;
 let pw="",all=[];
+const opened=new Set();
 try{pw=sessionStorage.getItem("qa_admin")||""}catch(e){}
+
 async function load(){
   $("err").textContent="";
   try{
@@ -56,18 +66,80 @@ async function load(){
   }catch(e){$("err").textContent="Could not reach the server."}
 }
 function lock(){pw="";try{sessionStorage.removeItem("qa_admin")}catch(e){}$("panel").style.display="none";$("login").style.display="block";$("list").textContent=""}
+
+async function blobUrl(name){
+  const r=await fetch("/api/admin/media/"+encodeURIComponent(name),{headers:{"x-admin-password":pw}});
+  if(!r.ok)throw 0;return URL.createObjectURL(await r.blob());
+}
+function mediaEl(md){
+  let el;
+  if(md.kind==="image"){el=document.createElement("img");el.className="pic";el.alt=md.name}
+  else if(md.kind==="video"){el=document.createElement("video");el.className="pic";el.controls=true;el.playsInline=true}
+  else if(md.kind==="audio"){el=document.createElement("audio");el.controls=true}
+  if(el){blobUrl(md.file).then(u=>{el.src=u}).catch(()=>{});return el}
+  const a=document.createElement("a");a.textContent="📎 "+md.name;
+  a.onclick=async()=>{try{const x=document.createElement("a");x.href=await blobUrl(md.file);x.download=md.name;x.click()}catch(e){}};
+  return a;
+}
+function msgEl(m){
+  const b=document.createElement("div");b.className="m "+(m.role==="user"?"me":m.role==="owner"?"own":"ai");
+  if(m.role==="owner"){const l=document.createElement("div");l.className="lbl";l.textContent="You (owner)";b.appendChild(l)}
+  if(m.media)b.appendChild(mediaEl(m.media));
+  if(m.content){const t=document.createElement("div");t.textContent=m.content;b.appendChild(t)}
+  return b;
+}
+
+async function sendOwner(id,text,file,btn,st){
+  if(!text&&!file){st.textContent="Write a message or choose a file first.";return}
+  if(file&&file.size>MAX){st.textContent="That file is too big (max 30 MB).";return}
+  btn.disabled=true;st.textContent="Sending…";
+  try{
+    let r;
+    if(file){
+      r=await fetch("/api/admin/chats/"+id+"/file",{method:"POST",body:file,headers:{
+        "x-admin-password":pw,"Content-Type":"application/octet-stream",
+        "x-filename":encodeURIComponent(file.name),"x-mime":file.type||"application/octet-stream","x-caption":encodeURIComponent(text)}});
+    }else{
+      r=await fetch("/api/admin/chats/"+id+"/send",{method:"POST",headers:{"x-admin-password":pw,"Content-Type":"application/json"},body:JSON.stringify({text})});
+    }
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){st.textContent=d.error||"Could not send.";btn.disabled=false;return}
+    opened.add(id);await load();
+  }catch(e){st.textContent="Could not send. Check your internet and try again.";btn.disabled=false}
+}
+function composer(id){
+  const w=document.createElement("div");w.className="composer";
+  const hint=document.createElement("div");hint.className="muted";
+  hint.textContent="Messages and files you send here appear in this user’s chat, marked “From the site owner”.";
+  const row=document.createElement("div");row.className="row";
+  const t=document.createElement("input");t.type="text";t.placeholder="Message or caption…";t.setAttribute("aria-label","Message to this user");
+  const f=document.createElement("input");f.type="file";f.hidden=true;
+  const pick=document.createElement("button");pick.className="ghost";pick.textContent="📎 Attach";pick.onclick=()=>f.click();
+  const info=document.createElement("span");info.className="muted";
+  f.onchange=()=>{info.textContent=f.files[0]?f.files[0].name:""};
+  const send=document.createElement("button");send.textContent="Send";
+  const st=document.createElement("div");st.className="muted";
+  send.onclick=()=>sendOwner(id,t.value.trim(),f.files[0],send,st);
+  t.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing)send.click()});
+  row.append(t,pick,send);w.append(hint,row,info,st);
+  return w;
+}
+
 function render(){
-  const q=$("q").value.trim().toLowerCase();
-  const rows=all.filter(c=>!q||c.title.toLowerCase().includes(q)||c.messages.some(m=>m.content.toLowerCase().includes(q)));
+  const s=$("q").value.trim().toLowerCase();
+  const rows=all.filter(c=>!s||c.title.toLowerCase().includes(s)||c.messages.some(m=>(m.content||"").toLowerCase().includes(s)));
   $("count").textContent=rows.length+" chat"+(rows.length===1?"":"s");
   const list=$("list");list.textContent="";
   rows.forEach(c=>{
-    const d=document.createElement("details"),s=document.createElement("summary");
-    s.textContent=c.title||"Chat";
-    const sm=document.createElement("small");
-    sm.textContent="Visitor "+c.visitor+" · "+c.messages.length+" messages · "+new Date(c.updatedAt).toLocaleString();
-    s.appendChild(sm);d.appendChild(s);
-    c.messages.forEach(m=>{const b=document.createElement("div");b.className="m "+(m.role==="user"?"me":"ai");b.textContent=m.content;d.appendChild(b)});
+    const d=document.createElement("details"),sm=document.createElement("summary");
+    sm.textContent=c.title||"Chat";
+    const sub=document.createElement("small");
+    sub.textContent="Visitor "+c.visitor+" · "+c.messages.length+" messages · "+new Date(c.updatedAt).toLocaleString();
+    sm.appendChild(sub);d.appendChild(sm);
+    c.messages.forEach(m=>d.appendChild(msgEl(m)));
+    d.appendChild(composer(c.id));
+    d.open=opened.has(c.id);
+    d.addEventListener("toggle",()=>{d.open?opened.add(c.id):opened.delete(c.id)});
     list.appendChild(d);
   });
 }
