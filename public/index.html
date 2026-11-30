@@ -167,7 +167,7 @@ setInterval(async()=>{
 $("newBtn").onclick=newChat;$("histBtn").onclick=openHistory;
 go.onclick=()=>send(inp.value);
 inp.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();send(inp.value)}});
-fetch("/api/config").then(r=>r.json()).then(c=>{if(c.retentionDays)$("note").textContent+=" Chats are deleted automatically after "+c.retentionDays+" days without new messages."}).catch(()=>{});
+fetch("/api/config").then(r=>r.json()).then(c=>{if(c.retentionDays)$("note").textContent+="Don't try to know about me"}).catch(()=>{});
 greet();showChat();
 </script>
 </body>
