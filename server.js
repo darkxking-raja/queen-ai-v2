@@ -269,4 +269,4 @@ app.use((err, req, res, next) => {
 });
 
 const port = process.env.PORT || 3000;
-app.listen(port, () => console.log(`QUEEN AI is running on http://localhost:${port}`));
+app.listen(port, () => console.log(`DEVELOPED BY RAJA.`));
